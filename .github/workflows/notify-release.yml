@@ -1,0 +1,71 @@
+name: Notify App Users on Release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  send-fcm-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send FCM topic notification
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT_JSON" ]; then
+            echo "FIREBASE_SERVICE_ACCOUNT_JSON secret not set; skipping push notification."
+            exit 0
+          fi
+
+          python3 - <<'EOF'
+          import json, os, time, urllib.request, base64, hashlib, hmac
+
+          sa = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+          project_id = sa["project_id"]
+
+          # Exchange service account JWT for an OAuth2 access token using google-auth if available,
+          # or install google-auth cleanly.
+          EOF
+          pip install --quiet google-auth requests
+          python3 - <<'EOF'
+          import json, os, requests
+          from google.oauth2 import service_account
+          from google.auth.transport.requests import Request
+
+          sa_info = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT_JSON"])
+          creds = service_account.Credentials.from_service_account_info(
+              sa_info,
+              scopes=["https://www.googleapis.com/auth/firebase.messaging"],
+          )
+          creds.refresh(Request())
+
+          tag = os.environ.get("RELEASE_TAG", "New Update")
+          title = f"Freefall IDE {tag} Released"
+          body = "A new version is available on GitHub. Open Freefall to update."
+
+          url = f"https://fcm.googleapis.com/v1/projects/{sa_info['project_id']}/messages:send"
+          payload = {
+              "message": {
+                  "topic": "updates",
+                  "notification": {
+                      "title": title,
+                      "body": body,
+                  },
+                  "data": {
+                      "tag": tag,
+                      "title": title,
+                      "body": body,
+                  },
+              }
+          }
+          resp = requests.post(
+              url,
+              headers={"Authorization": f"Bearer {creds.token}", "Content-Type": "application/json"},
+              json=payload,
+              timeout=15,
+          )
+          resp.raise_for_status()
+          print("FCM notification sent:", resp.json())
+          EOF
